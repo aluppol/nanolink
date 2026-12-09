@@ -183,7 +183,7 @@ Two scripts, both run in containers on the stack's network, so no host port forw
 
 The second row skips nginx: the same script points at the redirect service on the internal service network, `docker run --rm -i --network nanolink-dev_edge -e BASE_URL=http://redirect:8080 -e SHORT_CODE=<code> nanolink/backend:dev python - < bench/latency.py`.
 
-**Throughput under concurrency:** `TARGET=http://web:8080/<code> bench/redirect.sh` runs [autocannon](https://github.com/mcollina/autocannon) for 30 s at each level after a 5 s warm-up.
+**Throughput under concurrency:** `TARGET=http://web:8080/<code> bench/redirect.sh` runs [autocannon](https://github.com/mcollina/autocannon) for 30 s at each level after a 5 s warm-up. The script reads autocannon's results with `jq`, so `jq` must be installed on the host.
 
 | Connections | Requests | Req/s | Socket errors |
 |---|---|---|---|
