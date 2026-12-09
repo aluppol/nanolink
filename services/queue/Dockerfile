@@ -1,4 +1,4 @@
-FROM nats:2.12-alpine@sha256:b270f5e2428354c0335612694d7dd2fb588148e567a5757fdff325ef9c9332e6
+FROM nats:2.15-alpine@sha256:558394a23dd3c36f2d3a64b51865fd09908010e80a542cea5e75c2af543ed62a
 LABEL org.opencontainers.image.source="https://github.com/aluppol/nanolink" \
       org.opencontainers.image.licenses="AGPL-3.0-only" \
       org.opencontainers.image.description="NanoLink queue: NATS JetStream with a file store"
