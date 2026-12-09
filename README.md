@@ -55,7 +55,7 @@ flowchart LR
 | `redirect` | TypeScript, Node 24, Fastify 5 | redirect hot path: read-through cache; `302` for links an admin wrote, a confirmation page for every other link, `410` / `404` | 128 MiB |
 | `mongo` | MongoDB 7.0 | link and task storage (WiredTiger cache capped at 256 MiB) | 448 MiB |
 | `queue` | NATS 2.12 JetStream | the distributed queue; its file store is the log disk | 64 MiB |
-| `cache` | Valkey 8.1 | 32 MiB LRU cache, no persistence | 48 MiB |
+| `cache` | Valkey 8.1 | 24 MiB cache, no persistence; evicts the keys nearest expiry first, so link entries go before quota counters | 48 MiB |
 
 The four Python services are one codebase and one image. Each runs its own entry point, and the code is layered hexagonally: `domain` → `application` → `adapters` → `entrypoints`.
 
