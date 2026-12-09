@@ -312,12 +312,40 @@ jobs:
         id: start
         run: |
           exec > >(tee "$RUNNER_TEMP/stack.log") 2>&1
+          date -u '+%a %Y-%m-%d %H:%M:%S UTC' > "$RUNNER_TEMP/stack-start-time"
           docker network create nanolink_back
           docker compose --env-file "$IMAGES_ENV" up --detach --wait --wait-timeout 300
       - name: Say why the stack did not start
         if: failure() && steps.start.outcome == 'failure'
         run: |
-          echo "::error title=e2e stack did not start::$(tail -n 25 "$RUNNER_TEMP/stack.log" | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')"
+          encode() { head -c 6000 | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}'; }
+          summary="$(
+            echo "docker daemon active since $(systemctl show docker --property ActiveEnterTimestamp --value)"
+            echo "the start step began $(cat "$RUNNER_TEMP/stack-start-time"); now $(date -u '+%a %Y-%m-%d %H:%M:%S UTC')"
+            tail -n 25 "$RUNNER_TEMP/stack.log"
+          )"
+          echo "::error title=e2e stack did not start::$(printf '%s\n' "$summary" | encode)"
+          not_started=""
+          for container in $(docker ps --all --quiet --filter "label=com.docker.compose.project=$COMPOSE_PROJECT_NAME"); do
+            service="$(docker inspect --format '{{index .Config.Labels "com.docker.compose.service"}}' "$container")"
+            verdict="$(docker inspect --format '{{if and (eq .State.Status "running") (or (not .State.Health) (eq .State.Health.Status "healthy"))}}fine{{else if eq .State.Status "created"}}created{{else}}unwell{{end}}' "$container")"
+            case "$verdict" in
+              fine) continue ;;
+              created) not_started="$not_started $service"; continue ;;
+            esac
+            report="$(
+              docker inspect --format '{{.State.Status}}, exit code {{.State.ExitCode}}, {{.RestartCount}} restarts, health {{if .State.Health}}{{.State.Health.Status}}{{else}}not checked{{end}}, started {{.State.StartedAt}}, finished {{.State.FinishedAt}}' "$container"
+              echo "health check, last outputs:"
+              docker inspect --format '{{json .State.Health}}' "$container" \
+                | jq -r '.Log[]? | "  \(.End[0:19]) exit \(.ExitCode): \(.Output | gsub("\\s+"; " ") | .[0:300])"'
+              echo "last 30 log lines:"
+              docker logs --tail 30 "$container" 2>&1 | cut -c1-300
+            )"
+            echo "::error title=e2e ${service} is not running and healthy::$(printf '%s\n' "$report" | encode)"
+          done
+          if [ -n "$not_started" ]; then
+            echo "::error title=e2e services that never started::waiting on a dependency:${not_started}"
+          fi
       - name: Sign in, create through the queue, follow, change, delete; owners, admin, guest sandbox
         run: |
           docker compose --env-file "$IMAGES_ENV" exec -T web demo-reset
