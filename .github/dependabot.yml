@@ -1,7 +1,3 @@
-# Weekly pull requests against dev; nothing reaches main except through a release.
-# Python is left out on purpose: Dependabot reads requirement files only when their names end in .txt or .in,
-# so it would bump pyproject.toml and leave the hashed locks that CI and the image install untouched.
-# The weekly audit workflow covers Python instead.
 version: 2
 updates:
   - package-ecosystem: npm
@@ -9,6 +5,7 @@ updates:
     target-branch: dev
     schedule:
       interval: weekly
+    open-pull-requests-limit: 2
     groups:
       redirect:
         patterns: ["*"]
@@ -18,6 +15,7 @@ updates:
     target-branch: dev
     schedule:
       interval: weekly
+    open-pull-requests-limit: 2
     groups:
       web:
         patterns: ["*"]
@@ -26,12 +24,12 @@ updates:
     directory: /
     target-branch: dev
     schedule:
-      interval: weekly
+      interval: monthly
+    open-pull-requests-limit: 2
     groups:
       actions:
         patterns: ["*"]
     ignore:
-      # Only deploy.yml uses it, and deploy.yml runs only on main: no pull request check would catch a major's new inputs.
       - dependency-name: tailscale/github-action
         update-types: ["version-update:semver-major"]
   - package-ecosystem: docker
@@ -43,29 +41,26 @@ updates:
       - /services/cache
     target-branch: dev
     schedule:
-      interval: weekly
+      interval: monthly
+    open-pull-requests-limit: 2
     groups:
       base-images:
         patterns: ["*"]
     ignore:
-      # pyproject.toml pins Python 3.12 and the hashed locks are compiled for it: a new Python is its own planned change.
       - dependency-name: python
         update-types: ["version-update:semver-major", "version-update:semver-minor"]
-      # CI's setup-node and both Node services move together: a new Node major is its own planned change.
       - dependency-name: node
         update-types: ["version-update:semver-major"]
-      # The JetStream file store outlives every release on its volume: a NATS major is its own planned change.
       - dependency-name: nats
         update-types: ["version-update:semver-major"]
-      # The quota counters run as a Lua script inside Valkey: a Valkey major is its own planned change.
       - dependency-name: valkey/valkey
         update-types: ["version-update:semver-major"]
   - package-ecosystem: docker-compose
     directory: /deploy
     target-branch: dev
     schedule:
-      interval: weekly
+      interval: monthly
+    open-pull-requests-limit: 2
     ignore:
-      # A MongoDB major raises the data files' feature compatibility version: its own planned change, with a backup first.
       - dependency-name: mongo
         update-types: ["version-update:semver-major"]
