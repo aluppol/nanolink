@@ -51,7 +51,9 @@ jobs:
       - name: Contract tests
         run: pytest
       - name: Known advisories
-        run: pip-audit --disable-pip --require-hashes -r requirements.lock --progress-spinner off
+        run: |
+          pip-audit --disable-pip --require-hashes -r requirements.lock --progress-spinner off
+          pip-audit --disable-pip --require-hashes -r requirements-dev.lock --progress-spinner off
       - name: Pull Docker Hub images through mirror.gcr.io
         working-directory: .
         run: |
