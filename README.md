@@ -1,11 +1,15 @@
 # NanoLink
 
+[![ci on dev](https://github.com/aluppol/nanolink/actions/workflows/ci.yml/badge.svg?branch=dev)](https://github.com/aluppol/nanolink/actions/workflows/ci.yml?query=branch%3Adev)
+[![deploy from main](https://github.com/aluppol/nanolink/actions/workflows/deploy.yml/badge.svg?branch=main)](https://github.com/aluppol/nanolink/actions/workflows/deploy.yml?query=branch%3Amain)
+[![license: AGPL-3.0-only](https://img.shields.io/badge/license-AGPL--3.0--only-blue)](LICENSE)
+
 NanoLink is a URL shortener built as a small distributed system. Link creation is asynchronous: an API gateway queues each request on NATS JetStream, a batch worker creates the links in MongoDB, and a notification service pushes the result to the browser. Clicks take a separate hot path: a Fastify redirect service reads through a Valkey cache and falls back to MongoDB when the cache is down.
 
 Nine hardened containers, all non-root and read-only, run within a 1.25 GB memory budget. Sign-in is Keycloak (OpenID Connect) through oauth2-proxy, and the application still checks every access token itself. Short links are public: anyone can follow one without signing in.
 
 - **Status:** live at [nanolink.luppol.com](https://nanolink.luppol.com) on the demo server since 2026-09-24; sign in with *Continue as guest*. Every push to `dev` runs the tests and the stack in CI, and a green `dev` commit pushed to `main` deploys itself.
-- **Source:** [github.com/aluppol/nanolink](https://github.com/aluppol/nanolink) · License: AGPL-3.0
+- **Source:** [github.com/aluppol/nanolink](https://github.com/aluppol/nanolink) · License: [AGPL-3.0-only](LICENSE)
 
 <p>
   <img src="docs/screenshots/ui-guest.jpg" alt="NanoLink signed in as the shared guest account: sandbox banner, the shorten form and the seeded links" width="68%">
@@ -13,6 +17,13 @@ Nine hardened containers, all non-root and read-only, run within a 1.25 GB memor
 </p>
 
 *The UI from a local run, signed in as the guest (left) and as a user on a narrow screen (right).*
+
+## Try it
+
+1. Open [nanolink.luppol.com](https://nanolink.luppol.com) and choose *Continue as guest* on the sign-in page.
+2. Paste an address into *Long URL* and press *Shorten*. The short link appears in the list as soon as the worker has created it.
+3. Press *Copy* and open the short link in a private window. It needs no sign-in.
+4. You land on the *You are leaving NanoLink* page, which shows the full address and a *Continue* link. Only links an admin wrote redirect straight; every other link, the guest's included, asks first, so nobody can use the public demo to hide a phishing address behind this domain ([Serving a click](#serving-a-click)).
 
 ## Architecture
 
@@ -25,11 +36,11 @@ flowchart LR
     web -- "/{code}" --> redirect["redirect<br/>Fastify"]
     gateway -- "create task" --> tasks[("JetStream<br/>LINK_TASKS")]
     tasks -- "pull, batches of 100" --> creator["creator<br/>batch worker"]
-    creator -- "insert" --> mongo[("MongoDB")]
+    creator -- "insert links,<br/>record outcomes" --> mongo[("MongoDB")]
     creator -- "result" --> results[("JetStream<br/>LINK_RESULTS")]
     results --> notifier
-    gateway -- "list, change, delete" --> mongo
-    gateway -- "invalidate" --> cache[("Valkey")]
+    gateway -- "record tasks,<br/>list, change, delete links" --> mongo
+    gateway -- "quota counters,<br/>invalidate" --> cache[("Valkey")]
     redirect -- "read-through" --> cache
     redirect -- "miss or cache down" --> mongo
 ```
@@ -51,7 +62,7 @@ The four Python services are one codebase and one image. Each runs its own entry
 ### Creating a link
 
 1. The browser sends `POST /api/links {"long_url": …}`. oauth2-proxy adds the user's Keycloak access token.
-2. The gateway validates the token itself (JWKS signature, `iss`, `aud` = `nanolink`, `exp`, token type) and checks the URL. It never fetches the URL; see [Security](#security). Then it counts the request against the caller's quota for the current UTC day (for a guest: the quota of their sign-in session and a cap shared by the whole guest sandbox) and publishes a task to `links.create.<user id>` with the task id as the JetStream message id, so a retried publish is stored once. JetStream's acknowledgement is **ack 1**; the gateway then answers `202 Accepted` with the task id (**ack 2**).
+2. The gateway validates the token itself (JWKS signature, `iss`, `aud` = `nanolink`, `exp`, token type) and checks the URL. It never fetches the URL; see [Security](#security). Then it counts the request against the caller's quota for the current UTC day (for a guest: the quota of their sign-in session and a cap shared by the whole guest sandbox) and publishes a task to `links.create.<owner id>` (the user's id, or `sandbox` for every guest) with the task id as the JetStream message id, so the queue stores each task id once within two minutes. JetStream's acknowledgement is **ack 1**; the gateway then answers `202 Accepted` with the task id (**ack 2**).
 3. The creator pulls up to 100 tasks at a time. It drops duplicates and reuses the user's existing active link for the same URL. It inserts the rest in one unordered `insert_many`, with timestamps taken from the MongoDB server clock. Unique indexes decide collisions, and a taken short code is retried with a new one. It writes the outcome to the task ledger, which is **ack 3**, and publishes the result. Redelivered tasks are recognised by their task id, so processing is idempotent.
 4. The notifier forwards the result to the creator's open `EventSource`, and the new link appears in the UI. `GET /api/tasks/{id}` gives the same answer to clients that poll.
 
@@ -59,7 +70,7 @@ The four Python services are one codebase and one image. Each runs its own entry
 
 `GET /{code}` → redirect service → Valkey `link:<code>`:
 - On a hit it answers straight away: `302` for a link an admin wrote, `200` with the target for every other link (below), `410` for a deleted link, or `404` for an unknown code.
-- On a miss it reads MongoDB and caches the answer. Live links are cached for 5 minutes, deleted ones for 1 hour, unknown codes for 30 seconds, which stops floods of unknown codes from reaching the database.
+- On a miss it reads MongoDB and caches the answer. Live links are cached for 5 minutes, deleted ones for 1 hour, unknown codes for 30 seconds. So a repeated unknown code is answered from the cache, but every code that is not cached yet costs one database read.
 - If Valkey is slow or down (50 ms deadline), it reads MongoDB directly.
 
 Browsers get small HTML pages; other clients get JSON.
@@ -72,13 +83,13 @@ The gateway deletes the cache entry whenever a link changes or is deleted. A red
 
 ### From the 2024 sketch to what runs
 
-The original design, kept for history: [current design (2024)](docs/iter1.jpg) · [final design sketch (2024)](docs/approximate_final.jpg).
+The original design, kept for history: [first iteration (2024)](docs/iter1.jpg) · [final design sketch (2024)](docs/approximate_final.jpg).
 
 | Sketch | Built as |
 |---|---|
 | Auth service (black box, 403) | Keycloak realm `luppol` + oauth2-proxy in front; the gateway verifies the access token (401 / 403) |
 | API gateway (queue + ack) | `gateway`, JetStream publish acknowledgement → `202` |
-| Distributed queue, tasks grouped by user id | NATS JetStream stream `LINK_TASKS`, subjects `links.create.<user id>` |
+| Distributed queue, tasks grouped by user id | NATS JetStream stream `LINK_TASKS`, subjects `links.create.<owner id>` |
 | Log disk (task duplication) | JetStream file store on a volume; tasks are kept for 7 days |
 | Create URL service (batch) | `creator`, pull consumer, batches of 100 |
 | Notification service (e-mail) | `notifier`: live SSE to the UI, e-mail through an SMTP adapter |
@@ -86,9 +97,17 @@ The original design, kept for history: [current design (2024)](docs/iter1.jpg) �
 | Redirect service | `redirect` (Fastify) |
 
 **Re-scoped to fit 1.25 GB on a shared 8 GB server:**
-- NATS JetStream (≈10 MiB) replaces three Kafka brokers, and one Valkey node replaces a Redis cluster.
+- NATS JetStream (a 64 MiB memory limit) replaces three Kafka brokers, and one Valkey node replaces a Redis cluster.
 - Every stateful service is a single node. JetStream replication is configuration (`num_replicas` on a NATS cluster); a Valkey cluster would also need the cluster-aware clients.
-- Tracing (Jaeger) is left out in favour of structured logs.
+- Tracing (Jaeger) is left out. Each service writes its log to the container's output: the redirect service as JSON lines, the Python services as plain text lines.
+
+### What this design buys and what it costs
+
+Creating a link goes through the queue; re-pointing and deleting do not.
+
+What the queue buys: the API answers `202` once JetStream has stored the task and the task record is written, without waiting for the link. The creator pulls up to 100 tasks at a time and writes them with one unordered `insert_many`. The queue stores each task id once within two minutes, and a redelivered task never creates a second link, because the creator first looks for a link with that task id. One failing task does not hold back its batch, and an outage retries the batch with growing delays and gives up after six deliveries with a failed result.
+
+What it costs: a worker and a notifier beside the gateway, two streams with a durable consumer each, and two consistency models. A new link is eventual: until the creator has written it, `GET /api/links` does not list it and its task says `queued`. Its result is pushed once over Server-Sent Events, and a notifier restart can lose that push, so the UI falls back to polling the task. Re-pointing and deleting are immediate: after the owner check the gateway updates the one document by its id and then deletes its cache entry. They touch an existing document and need no new short code.
 
 ## Run it locally
 
@@ -109,7 +128,7 @@ This end-to-end check signs in, creates a link through the queue and waits for t
 
 ## API
 
-All `/api` routes need the access token (`X-Forwarded-Access-Token`, set by oauth2-proxy); short links are public and need nothing. Errors are `{"error": code, "message": text}`.
+Every `/api` route below needs the access token (`X-Forwarded-Access-Token`, set by oauth2-proxy); short links are public and need nothing. Errors are `{"error": code, "message": text}`.
 
 | Route | Answer |
 |---|---|
@@ -122,7 +141,7 @@ All `/api` routes need the access token (`X-Forwarded-Access-Token`, set by oaut
 | `GET /api/notifications` | Server-Sent Events, event `link-result` |
 | `GET /{code}` | `302` to the target for a link an admin wrote, `200` with the target for every other link, `410` deleted, `404` unknown; public |
 
-The OpenAPI document is served at `/api/openapi.json`.
+The gateway serves its OpenAPI document at `/api/openapi.json` without asking for a token; on the server it still sits behind the sign-in like every page but the short links. The document also lists the gateway's internal reset route and its health checks, which nginx does not pass on from outside (`/internal/*` and `/readyz` answer `404`, and nginx answers `/healthz` itself). The notification stream is not in it; it is the `GET /api/notifications` row above.
 
 ## Security
 
@@ -136,16 +155,17 @@ The OpenAPI document is served at `/api/openapi.json`.
 - **No server-side requests to user URLs:** NanoLink never fetches a submitted address, so there is no SSRF surface. It still refuses destinations that point into private space: non-http(s) schemes, embedded credentials, loopback, private, link-local and CGNAT addresses (including `169.254.169.254` and IPv4-mapped IPv6), numeric host forms such as `2130706433` or `0x7f.1`, single-label hosts, and internal top-level domains.
 - **Least privilege in the data layer:** the MongoDB users are `gateway` and `creator` (readWrite) and `redirect` (read only). A JSON-schema validator guards the `links` collection.
 - **Containers:** `cap_drop: [ALL]`, `no-new-privileges`, read-only root filesystems with a small `/tmp`, non-root users, memory and PID limits. The data and service networks are `internal` and have no route out. Of the application services only the gateway and the notifier also join a network with egress, for JWKS and SMTP; `web` joins the network the server's login gateway provides.
-- **Dependencies:** Python locked with hashes (`pip-audit`: 0), npm lockfiles (`npm audit`: 0), base images pinned by digest.
+- **Dependencies:** Python locked with hashes, npm lockfiles, base images pinned by digest. CI fails on any known advisory: `pip-audit` checks both backend locks (runtime and development), and `npm audit` checks the redirect service and the UI. The same four audits run again every Monday at 06:29 UTC on `main` (`.github/workflows/audit.yml`), so an advisory published between pushes shows up as a failed run within a week. Dependabot proposes updates against `dev`: weekly for the two npm projects, monthly for the workflow actions and the container images.
+- **Reporting an abusive link:** send the short link to the contact address under [License](#license). An admin can switch off any link; it then answers `410`.
 - **A known limit:** the deploy contract delivers every secret through one `.env`, so each container holds all of them. The per-service database users protect against bugs, not against a compromised container; per-service secret files would close that gap.
 
 ## Tests and quality gates
 
 | Part | Checks | Tests |
 |---|---|---|
-| `services/backend` | `ruff` (lint + format), `mypy --strict`, house-rule check (no comments or docstrings, functions ≤ 30 lines), `pip-audit` | 51 contract tests (each unit a `CASES` table) + 14 integration tests against real MongoDB, NATS and Valkey |
+| `services/backend` | `ruff` (lint + format), `mypy --strict`, house-rule check (no comments or docstrings, functions ≤ 30 lines), `pip-audit` | 51 unit tests, with the rules in 17 `CASES` tables, + 14 integration tests against real MongoDB, NATS and Valkey |
 | `services/redirect` | Biome, `tsc` strict, comment check, `npm audit` | 21 contract tests (Fastify `inject` with in-memory ports) |
-| `services/web` | Biome, `tsc` strict, comment check, `npm audit` | 16 contract tests of the UI model; nginx `-t` at image build |
+| `services/web` | Biome, `tsc` strict, comment check, `npm audit` | 16 contract tests: 14 of the UI model, 2 of the build scripts; nginx `-t` at image build |
 | whole stack | `deploy/smoke.sh`: 12 HTTP checks against the production compose file; `dev/e2e.py`: the signed-in and anonymous flows | CI jobs `stack` and `e2e` |
 
 CI (`.github/workflows/ci.yml`) runs all of this on every push to `dev`, builds the five images, and brings the production compose file up with `--wait`. `main` is the deploy branch: a green `dev` commit pushed to it is deployed to the demo server by `.github/workflows/deploy.yml`.
@@ -161,6 +181,8 @@ Two scripts, both run in containers on the stack's network, so no host port forw
 | through nginx (3 runs) | 622–643 | 1.55–1.60 ms | 1.46–1.50 ms | 1.90–2.03 ms | 2.54–3.08 ms | 6.6–8.4 ms |
 | redirect service directly | 744 | 1.34 ms | 1.29 ms | 1.59 ms | 2.17 ms | 12.4 ms |
 
+The second row skips nginx: the same script points at the redirect service on the internal service network, `docker run --rm -i --network nanolink-dev_edge -e BASE_URL=http://redirect:8080 -e SHORT_CODE=<code> nanolink/backend:dev python - < bench/latency.py`.
+
 **Throughput under concurrency:** `TARGET=http://web:8080/<code> bench/redirect.sh` runs [autocannon](https://github.com/mcollina/autocannon) for 30 s at each level after a 5 s warm-up.
 
 | Connections | Requests | Req/s | Socket errors |
@@ -170,7 +192,7 @@ Two scripts, both run in containers on the stack's network, so no host port forw
 | 50 | 65,272 | 2,176 | 0 |
 | 100 | 80,391 | 2,680 | 0 |
 
-**Where it ran:** a 2019 MacBook Pro (Intel i9-9980HK, 8 cores) under Docker Desktop, 2026-09-24 03:45–03:52 UTC, against the seeded link `/Albert`, which still redirected then; an admin's link takes the same path. The laptop was shared with other workloads: the load average moved between 6 and 36 during the runs, and throughput varied by up to 3.5× between runs. At 1 and 10 connections autocannon's latency histogram disagreed with its own throughput (Little's law), so latency comes from the sequential script. Treat these as a floor on a busy developer machine; the same scripts will run on the demo server.
+**Where it ran:** a 2019 MacBook Pro (Intel i9-9980HK, 8 cores) under Docker Desktop, 2026-09-24 03:45–03:52 UTC, against the seeded link `/Albert`, which still redirected then; an admin's link takes the same path. The laptop was shared with other workloads: the load average moved between 6 and 36 during the runs, and throughput varied by up to 3.5× between runs. At 1 and 10 connections autocannon's latency histogram disagreed with its own throughput (Little's law), so latency comes from the sequential script. Treat these as a floor on a busy developer machine. They were measured on the code of that day and have not been repeated since, and the scripts have not been run on the demo server.
 
 ## Repository
 
@@ -183,9 +205,10 @@ services/cache      Valkey start script
 deploy/             production compose file, image list, secret names, smoke checks
 dev/                local override, development sign-in proxy, end-to-end check
 bench/              latency.py (one connection) and redirect.sh (autocannon)
+docs/               the two 2024 sketches and the screenshots
 .github/workflows   ci.yml (dev), deploy.yml (main → demo server)
 ```
 
 ## License
 
-GNU Affero General Public License v3.0. Contact: [albert.y.luppol@gmail.com](mailto:albert.y.luppol@gmail.com).
+GNU Affero General Public License v3.0 only (`AGPL-3.0-only`); the text is in [LICENSE](LICENSE). Contact: [albert.y.luppol@gmail.com](mailto:albert.y.luppol@gmail.com).
