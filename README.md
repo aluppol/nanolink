@@ -95,8 +95,8 @@ The original design, kept for history: [current design (2024)](docs/iter1.jpg) Â
 Requirements: Docker with Compose â‰¥ 2.24, `openssl`.
 
 ```bash
-dev/up.sh        # builds the five images, generates throwaway secrets, starts the stack
-open http://127.0.0.1:8088
+dev/up.sh        # builds the images, starts the stack with throwaway secrets, resets the guest sandbox to its six demo links
+open http://127.0.0.1:8088   # macOS; on Linux: xdg-open
 dev/down.sh      # stops it; add --volumes to drop the data
 ```
 

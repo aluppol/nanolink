@@ -25,9 +25,15 @@ export_image_names() {
   done
 }
 
+compose() {
+  docker compose -p nanolink-dev -f deploy/compose.yaml -f dev/compose.yaml "$@"
+}
+
 build_images
 generate_secrets
 export_image_names
 docker network inspect nanolink_back >/dev/null 2>&1 || docker network create nanolink_back >/dev/null
-docker compose -p nanolink-dev -f deploy/compose.yaml -f dev/compose.yaml up --detach --wait --pull never
+compose up --detach --wait --pull missing
+echo "resetting the guest sandbox to its six demo links"
+compose exec -T web demo-reset
 echo "NanoLink runs at http://127.0.0.1:8088 — sign in as alice, bob, admin or guest"

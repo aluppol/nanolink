@@ -360,9 +360,76 @@ jobs:
         if: always()
         run: docker compose --env-file "$IMAGES_ENV" down --volumes --remove-orphans || true
 
+  quickstart:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Pull Docker Hub images through mirror.gcr.io
+        run: |
+          [ -f /etc/docker/daemon.json ] || echo '{}' | sudo tee /etc/docker/daemon.json > /dev/null
+          jq '. + {"registry-mirrors": ["https://mirror.gcr.io"]}' /etc/docker/daemon.json > "$RUNNER_TEMP/daemon.json"
+          sudo cp "$RUNNER_TEMP/daemon.json" /etc/docker/daemon.json
+          sudo systemctl restart docker
+          docker info --format 'registry mirrors: {{json .RegistryConfig.Mirrors}}'
+      - name: "README, Run it locally: dev/up.sh"
+        run: |
+          exec > >(tee -a "$RUNNER_TEMP/quickstart.log") 2>&1
+          dev/up.sh
+      - name: "README, Run it locally: the address shows the sign-in page"
+        run: |
+          exec > >(tee -a "$RUNNER_TEMP/quickstart.log") 2>&1
+          page="$(curl --fail --silent --show-error --location http://127.0.0.1:8088/)"
+          grep --fixed-strings 'NanoLink dev sign-in' <<< "$page"
+      - name: "README, Run it locally: the end-to-end check"
+        run: |
+          exec > >(tee -a "$RUNNER_TEMP/quickstart.log") 2>&1
+          docker run --rm -i --network nanolink_back nanolink/backend:dev python - < dev/e2e.py
+      - name: "README, Run it locally: dev/up.sh again on the running stack, then the end-to-end check"
+        run: |
+          exec > >(tee -a "$RUNNER_TEMP/quickstart.log") 2>&1
+          dev/up.sh
+          docker run --rm -i --network nanolink_back nanolink/backend:dev python - < dev/e2e.py
+      - name: Say why the quick start failed
+        if: failure()
+        run: |
+          encode() { head -c 6000 | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}'; }
+          touch "$RUNNER_TEMP/quickstart.log"
+          summary="$(
+            echo "docker daemon active since $(systemctl show docker --property ActiveEnterTimestamp --value); now $(date -u '+%a %Y-%m-%d %H:%M:%S UTC')"
+            tail -n 25 "$RUNNER_TEMP/quickstart.log"
+          )"
+          echo "::error title=quick start failed::$(printf '%s\n' "$summary" | encode)"
+          not_started=""
+          for container in $(docker ps --all --quiet --filter "label=com.docker.compose.project=nanolink-dev"); do
+            service="$(docker inspect --format '{{index .Config.Labels "com.docker.compose.service"}}' "$container")"
+            verdict="$(docker inspect --format '{{if and (eq .State.Status "running") (or (not .State.Health) (eq .State.Health.Status "healthy"))}}fine{{else if eq .State.Status "created"}}created{{else}}unwell{{end}}' "$container")"
+            case "$verdict" in
+              fine) continue ;;
+              created) not_started="$not_started $service"; continue ;;
+            esac
+            report="$(
+              docker inspect --format '{{.State.Status}}, exit code {{.State.ExitCode}}, {{.RestartCount}} restarts, health {{if .State.Health}}{{.State.Health.Status}}{{else}}not checked{{end}}, started {{.State.StartedAt}}, finished {{.State.FinishedAt}}' "$container"
+              echo "health check, last outputs:"
+              docker inspect --format '{{json .State.Health}}' "$container" \
+                | jq -r '.Log[]? | "  \(.End[0:19]) exit \(.ExitCode): \(.Output | gsub("\\s+"; " ") | .[0:300])"'
+              echo "last 30 log lines:"
+              docker logs --tail 30 "$container" 2>&1 | cut -c1-300
+            )"
+            echo "::error title=quick start ${service} is not running and healthy::$(printf '%s\n' "$report" | encode)"
+          done
+          if [ -n "$not_started" ]; then
+            echo "::error title=quick start services that never started::waiting on a dependency:${not_started}"
+          fi
+      - name: "README, Run it locally: dev/down.sh --volumes"
+        if: always()
+        run: dev/down.sh --volumes
+
   ci-ok:
     if: always()
-    needs: [test-backend, test-redirect, test-web, plan, images, stack, e2e]
+    needs: [test-backend, test-redirect, test-web, plan, images, stack, e2e, quickstart]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
