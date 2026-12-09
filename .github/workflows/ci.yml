@@ -145,7 +145,7 @@ jobs:
         id: images
         run: |
           if [ ! -f deploy/images.json ]; then
-            echo "::error file=deploy/images.json,title=deploy contract::deploy/images.json is missing; see context.md §9 → Release flow"
+            echo "::error file=deploy/images.json,title=deploy contract::deploy/images.json is missing; CI builds and the deploy ships exactly the images it lists"
             exit 1
           fi
           if ! jq -e 'type == "array" and length > 0
@@ -234,6 +234,13 @@ jobs:
           grep -E '^[A-Z][A-Z0-9_]*=__GENERATE__$' deploy/env.example | cut -d= -f1 | while read -r name; do
             printf '%s=%s\n' "$name" "$(openssl rand -hex 32)" >> deploy/.env
           done
+      - name: Pull Docker Hub images through mirror.gcr.io
+        run: |
+          [ -f /etc/docker/daemon.json ] || echo '{}' | sudo tee /etc/docker/daemon.json > /dev/null
+          jq '. + {"registry-mirrors": ["https://mirror.gcr.io"]}' /etc/docker/daemon.json > "$RUNNER_TEMP/daemon.json"
+          sudo cp "$RUNNER_TEMP/daemon.json" /etc/docker/daemon.json
+          sudo systemctl restart docker
+          docker info --format 'registry mirrors: {{json .RegistryConfig.Mirrors}}'
       - name: Create the external networks (on the server the gateway owns them)
         run: |
           docker compose --env-file "$IMAGES_ENV" config --format json \

@@ -41,7 +41,7 @@ jobs:
             [ -n "${!name}" ] || missing="$missing $name"
           done
           if [ -n "$missing" ]; then
-            echo "::error title=deploy not wired::environment demo lacks:$missing; the server half is not finished (context.md §9 → Release flow)"
+            echo "::error title=deploy not wired::environment demo lacks:$missing; nothing can deploy until the repository owner sets them there"
             exit 1
           fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
