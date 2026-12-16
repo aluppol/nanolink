@@ -47,14 +47,14 @@ flowchart LR
 
 | Service | Built with | Job | Memory limit |
 |---|---|---|---|
-| `web` | nginx 1.29, TypeScript UI (no framework, esbuild) | the only entry point: serves the UI and routes `/api/*`, the notification stream and short codes | 32 MiB |
+| `web` | nginx 1.31, TypeScript UI (no framework, esbuild) | the only entry point: serves the UI and routes `/api/*`, the notification stream and short codes | 32 MiB |
 | `gateway` | Python 3.12, FastAPI | API gateway: checks the token, validates input, applies the quota, queues creation, manages links, reports tasks | 128 MiB |
 | `creator` | Python 3.12 | Create URL service: pulls tasks in batches, inserts links with collision retry, publishes results | 96 MiB |
 | `notifier` | Python 3.12, FastAPI | Notification service: pushes results to the creator over Server-Sent Events, and by e-mail when SMTP is configured | 96 MiB |
 | `migrate` | Python 3.12 | creates database users, validators, indexes, streams and consumers, then stays up as a readiness marker | 96 MiB |
 | `redirect` | TypeScript, Node 24, Fastify 5 | redirect hot path: read-through cache; `302` for links an admin wrote, a confirmation page for every other link, `410` / `404` | 128 MiB |
 | `mongo` | MongoDB 7.0 | link and task storage (WiredTiger cache capped at 256 MiB) | 448 MiB |
-| `queue` | NATS 2.12 JetStream | the distributed queue; its file store is the log disk | 64 MiB |
+| `queue` | NATS 2.14 JetStream | the distributed queue; its file store is the log disk | 64 MiB |
 | `cache` | Valkey 8.1 | 24 MiB cache, no persistence; when full it evicts keys with the least time left first (Valkey samples keys, so the order is approximate): link entries live minutes, quota counters days | 48 MiB |
 
 The four Python services are one codebase and one image. Each runs its own entry point, and the code is layered hexagonally: `domain` → `application` → `adapters` → `entrypoints`.

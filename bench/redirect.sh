@@ -8,7 +8,7 @@ readonly LOAD_IMAGE="nanolink/bench:autocannon-8.0.0"
 
 build_load_image() {
   docker build --quiet --tag "$LOAD_IMAGE" - >/dev/null <<'DOCKERFILE'
-FROM node:24-alpine@sha256:ebfe2f90462722a7a4de65e91990e97fe0d401c70e0e762c5b53302f905ec1c1
+FROM node:24-alpine@sha256:0b019592717d952c939500c73f855a8441f7b6d0b9ad4b4cdcaf086c7de477c4
 RUN npm install --global --no-fund --no-audit autocannon@8.0.0
 USER node
 ENTRYPOINT ["autocannon"]
